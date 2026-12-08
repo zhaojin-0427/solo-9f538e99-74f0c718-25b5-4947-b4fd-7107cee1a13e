@@ -1,0 +1,15 @@
+.git
+.gitignore
+var/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+/tmp/
+*.log
+# 16 MiB 读回镜像通过只读绑定挂载提供，不进入镜像构建上下文
+data/
+# 本地虚拟环境
+.venv/
+venv/

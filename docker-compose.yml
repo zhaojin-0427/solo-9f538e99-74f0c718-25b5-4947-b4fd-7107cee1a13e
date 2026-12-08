@@ -1,0 +1,31 @@
+services:
+  uf2-pack:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: uf2-repair-bench:latest
+    container_name: uf2-pack
+    ports:
+      - "8000:8000"
+    environment:
+      # 只读卷上的 RP2040 原始读回镜像目录（16 MiB，起址 0x10000000）
+      UF2_IMAGE_DIR: /data/images
+      UF2_SAMPLES_DIR: /app/samples
+      UF2_JOB_DIR: /app/var/jobs
+      UF2_TMP_DIR: /app/var/tmp
+      UF2_HOST: 0.0.0.0
+      UF2_PORT: "8000"
+      RP2040_BASE: "0x10000000"
+      RP2040_IMAGE_SIZE: "16777216"
+    volumes:
+      # 只读卷：宿主机 ./data 内放 rp2040_readback.bin（由 tools/prepare_image.py 生成）
+      - ./data:/data:ro
+      # 制包产物/报告落盘，便于核对与排查
+      - ./var:/app/var
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 12s
+      retries: 5

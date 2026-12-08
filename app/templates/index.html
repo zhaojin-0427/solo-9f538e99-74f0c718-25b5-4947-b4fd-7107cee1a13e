@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>维修台 · RP2040 UF2 制包页</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">UF2</span>
+    <div>
+      <h1>维修台烧写器 · RP2040 UF2 制包页</h1>
+      <p class="sub">4 KiB 页擦除 · 只读卷读回镜像 {{ base_hex }} 起 / {{ image_size_mib }} MiB · 补丁块 256 B 对齐、可乱序</p>
+    </div>
+  </div>
+  <div class="svc-pill" id="svcPill" title="服务进程实时指标（每 5 秒刷新）">
+    <span class="dot"></span>
+    <span>RSS <b id="mRss">--</b></span>
+    <span class="sep">|</span>
+    <span>读回累计实读 <b id="mRead">--</b></span>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- 左：工单表单 -->
+  <section class="card form-card">
+    <h2>制包工单</h2>
+
+    <form id="packForm" novalidate>
+      <label class="field">
+        <span class="label">① 选择只读卷上的读回镜像</span>
+        <div class="row">
+          <select id="imageSelect" name="image" required>
+            {% for im in images %}
+            <option value="{{ im.name }}"
+                    data-base="{{ im.base_hex }}" data-size="{{ im.size_mib }}"
+                    {{ 'data-exact=1' if im.exact_expected_size else '' }}>
+              {{ im.name }}（{{ im.size_mib }} MiB · 起址 {{ im.base_hex }}{% if not im.exact_expected_size %} · 长度非标准{% endif %}）
+            </option>
+            {% else %}
+            <option value="">（镜像目录为空）</option>
+            {% endfor %}
+          </select>
+          <button type="button" class="btn ghost" id="refreshImages" title="重新扫描镜像卷">刷新</button>
+        </div>
+        <small class="hint" id="imageHint"></small>
+      </label>
+
+      <label class="field">
+        <span class="label">② 上传该板型（RP2040）的 UF2 闪存补丁</span>
+        <div class="file-drop" id="fileDrop">
+          <input type="file" id="patchFile" name="patch" accept=".uf2,application/octet-stream" hidden>
+          <div class="file-info" id="fileInfo">未选择文件（.uf2，512 B/块，载荷 256 B）</div>
+          <button type="button" class="btn" id="chooseFile">选择 UF2 文件</button>
+        </div>
+        <div class="sample-row">
+          <span class="hint">随附样例（点击直接载入）：</span>
+          {% for s in samples %}
+          <button type="button" class="btn tiny sample-btn {{ s.kind }}" data-sample="{{ s.name }}">
+            {{ s.title }}
+          </button>
+          <a class="sample-link" href="{{ url_for('sample_file', name=s.name) }}" download>下载原文件</a>
+          {% endfor %}
+        </div>
+      </label>
+
+      <fieldset class="field protection">
+        <legend class="label">③ 保护地址区间（4 KiB 擦除页；留空 = 不设保护）</legend>
+        <div class="row">
+          <input type="text" id="protStart" placeholder="起址 0x10000000" autocomplete="off" spellcheck="false">
+          <span class="range-dash">–</span>
+          <input type="text" id="protEnd" placeholder="止址 0x10001000（半开）" autocomplete="off" spellcheck="false">
+        </div>
+        <small class="hint">
+          区间按半开 [起, 止) 解释；变更页（4 KiB 对齐）一旦触及保护区，报页址并整单退回。
+          快捷填充：
+          <button type="button" class="linkbtn" data-prot="0x10000000|0x10001000">保护第 0 页（4 KiB）</button>
+          <button type="button" class="linkbtn" data-prot="0x10000000|0x10010000">保护前 64 KiB</button>
+          <button type="button" class="linkbtn" id="clearProt">清空</button>
+        </small>
+      </fieldset>
+
+      <div class="actions">
+        <button type="submit" class="btn primary big" id="submitBtn">生成 UF2 制包</button>
+        <span class="hint" id="formStatus"></span>
+      </div>
+    </form>
+
+    <details class="rules">
+      <summary>校验与退回规则（整单退回，不出包）</summary>
+      <ul>
+        <li>UF2 三处标记（magicStart0/1、magicEnd）错误 → 报物理块/块号与原因；</li>
+        <li>familyID 非 RP2040（0xE48BFF56）或缺少 family 标志 → 板型不符；</li>
+        <li>块号须恰为 0..numBlocks-1：缺失、重复、越界均报块号；物理块允许乱序；</li>
+        <li>文件/末块截断（不足 512 B）→ 报物理块实得长度；</li>
+        <li>地址超出 [0x10000000, 0x11000000) 或未按 256 B 对齐 → 越界/对齐错误；</li>
+        <li>同一地址被不同载荷写入 → 同址内容冲突，报相关块号与地址；</li>
+        <li>变更的 4 KiB 页触及保护区间 → 报全部命中页址；</li>
+        <li>下载 UF2 只含内容有变的完整页（每页展开 16 个 256 B 块），未覆盖字节沿用读回值；</li>
+        <li>补丁与读回完全一致 → 提示“无需擦写”，不生成下载包。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- 右：结果报告 -->
+  <section class="card result-card" id="resultCard" aria-live="polite">
+    <h2>制包报告</h2>
+    <div id="resultEmpty" class="empty-state">
+      <div class="empty-icon">🛠️</div>
+      <p>提交工单后，这里会显示块级校验结果、逐页改动清单、<br>读回镜像实读量、新增临时盘峰值与下载链接。</p>
+    </div>
+    <div id="resultBody" hidden></div>
+  </section>
+</main>
+
+<footer class="footer">
+  <span>Flask + 标准库 UF2 编解码 · Docker Compose 启动 · 接口：<code>POST /api/package</code>，<code>GET /api/metrics</code></span>
+</footer>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
